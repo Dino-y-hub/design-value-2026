@@ -11,14 +11,47 @@ const SECTION = S.SEC;
 const BASIS = S.BASIS;
 const MONTHS = ZH ? d3.range(1, 13).map(m => m + '月') : ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-function one(id) { const r = dash.data(id); return r.status === 'ok' && r.data && r.data.length ? r.data[0] : null; }
-function txt(name, f) {
-  dash.draw(name, el => { const s = one('summary'); el.textContent = s ? f(s) : '—'; });
+const RM = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+window.DV_EPOCH = window.DV_EPOCH || 1;
+// true the first time an element is drawn after a tab opens (and for a moment after, in case it is redrawn at once)
+function fresh(el) {
+  if (RM) return false;
+  const now = performance.now();
+  if (el.__dvEpoch !== window.DV_EPOCH) { el.__dvEpoch = window.DV_EPOCH; el.__dvT = now; return true; }
+  return now - el.__dvT < 250;
 }
-txt('t_n', s => d3.format(',')(s.priced_n)); txt('t_brands', s => s.brands); txt('t_total', s => short(s.total));
-txt('t_agency', s => short(s.agency_total)); txt('t_prod', s => short(s.agency_prod));
-txt('k_total', s => short(s.total)); txt('k_floor', s => short(s.floor)); txt('k_n', s => d3.format(',')(s.priced_n));
-txt('k_proj', s => s.projects); txt('t_month', s => short(s.per_month)); txt('k_rev', s => s.rev_n); txt('k_mult', s => d3.format('.1f')(s.multiple));
+function tween(el, to, fmt, from, dur) {
+  cancelAnimationFrame(el.__dvRaf);
+  if (RM || from == null || from === to) { el.textContent = fmt(to); return; }
+  const t0 = performance.now(), d = dur || 900;
+  const step = now => {
+    const k = Math.min(1, (now - t0) / d), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = fmt(k === 1 ? to : from + (to - from) * e);
+    if (k < 1) el.__dvRaf = requestAnimationFrame(step);
+  };
+  el.textContent = fmt(from); el.__dvRaf = requestAnimationFrame(step);
+}
+function anim(sel, A, from, to, i) {
+  Object.keys(to).forEach(k => sel.attr(k, A ? from[k] : to[k]));
+  if (A) { let t = sel.transition().delay((i || 0) * 45).duration(750).ease(d3.easeCubicOut); Object.keys(to).forEach(k => { t = t.attr(k, to[k]); }); }
+  return sel;
+}
+function widthFrom(fill, from, to) {
+  fill.style.width = (RM ? to : from) + '%';
+  if (!RM && from !== to) requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = to + '%'; }));
+}
+function one(id) { const r = dash.data(id); return r.status === 'ok' && r.data && r.data.length ? r.data[0] : null; }
+function txt(name, get, fmt) {
+  dash.draw(name, el => {
+    const s = one('summary'); if (!s) { el.textContent = '—'; return; }
+    const v = get(s); tween(el, v, fmt, fresh(el) ? 0 : v);
+  });
+}
+const n0 = x => d3.format(',')(Math.round(x));
+txt('t_n', s => s.priced_n, n0); txt('t_brands', s => s.brands, n0); txt('t_total', s => s.total, short);
+txt('t_agency', s => s.agency_total, short); txt('t_prod', s => s.agency_prod, short);
+txt('k_total', s => s.total, short); txt('k_floor', s => s.floor, short); txt('k_n', s => s.priced_n, n0);
+txt('k_proj', s => s.projects, n0); txt('t_month', s => s.per_month, short); txt('k_rev', s => s.rev_n, n0); txt('k_mult', s => s.multiple, x => d3.format('.1f')(x));
 
 function tipper(el) {
   el.style.position = 'relative';
@@ -55,11 +88,13 @@ function drawCmp(name, group) {
     const tip = tipper(el);
     const valW = measure(svg, rows.map(d => short(d.v))) + 8;
     const x = d3.scaleLinear([0, d3.max(rows, d => d.v)], [0, Math.max(40, w - valW)]);
+    const A = fresh(el);
     rows.forEach((d, i) => {
       const y = i * 62;
       svg.append('text').attr('class', 'lbl').attr('x', 0).attr('y', y + 13).text(d.k + ' · ' + d.n + ' ' + S.PIECES);
-      svg.append('rect').attr('x', 0).attr('y', y + 21).attr('height', 24).attr('rx', 3).attr('width', Math.max(2, x(d.v))).style('fill', d.c)
-        .on('pointermove', ev => tip.show(ev, [d.k, ntd(d.v), d.n + ' ' + S.PIECES, S.PER_PIECE + ' ' + ntd(d.v / d.n)])).on('pointerleave', tip.hide);
+      anim(svg.append('rect').attr('x', 0).attr('y', y + 21).attr('height', 24).attr('rx', 3).style('fill', d.c)
+        .on('pointermove', ev => tip.show(ev, [d.k, ntd(d.v), d.n + ' ' + S.PIECES, S.PER_PIECE + ' ' + ntd(d.v / d.n)])).on('pointerleave', tip.hide),
+        A, {width: 2}, {width: Math.max(2, x(d.v))}, i * 4);
       svg.append('text').attr('class', 'val').attr('x', x(d.v) + 6).attr('y', y + 38).text(short(d.v));
     });
     svg.append('text').attr('x', 0).attr('y', 144).text(S.FOOT[0] + ntd(g.agency_prod / g.agency_pieces) + S.FOOT[1] + ntd(g.dino_value / g.dino_n) + S.FOOT[2]);
@@ -75,9 +110,10 @@ dash.draw('ret', el => {
   const svg = svgIn(el, w, 190, S.RET_H); const tip = tipper(el);
   const x = d3.scaleLinear([0, total], [0, w]); let acc = 0;
   const col = d => d.compared ? dash.colors[0] : 'var(--cds-chart-muted)';
+  const A = fresh(el);
   rows.forEach((d, i) => {
     const x0 = x(acc); acc += d.amount;
-    svg.append('rect').attr('x', x0).attr('y', 6).attr('width', Math.max(1, x(d.amount) - 2)).attr('height', 44).attr('rx', 3)
+    anim(svg.append('rect').attr('y', 6).attr('height', 44).attr('rx', 3), A, {x: x0, width: 0}, {x: x0, width: Math.max(1, x(d.amount) - 2)}, i * 3)
       .style('fill', col(d)).style('opacity', d.compared ? 1 : 0.45 + i * 0.12)
       .on('pointermove', ev => tip.show(ev, [SECTION[d.section], ntd(d.amount), d3.format('.0%')(d.amount / total) + ' ' + S.OF_RET, d.compared ? S.COMPARED : S.EXCLUDED])).on('pointerleave', tip.hide);
   });
@@ -104,10 +140,11 @@ dash.draw('months', el => {
   svg.append('g').selectAll('text').data(y.ticks(4)).join('text').attr('x', m.l - 6).attr('y', d => y(d) + 4).attr('text-anchor', 'end').text(short);
   const every = x.bandwidth() < 22 ? 2 : 1;
   svg.append('g').selectAll('text').data(rows).join('text').attr('x', d => x(d.month) + x.bandwidth() / 2).attr('y', h - 6).attr('text-anchor', 'middle').text((d, i) => i % every ? '' : MONTHS[d.month - 1]);
-  rows.forEach(d => {
+  const A = fresh(el);
+  rows.forEach((d, i) => {
     const g = svg.append('g');
-    g.append('rect').attr('x', x(d.month)).attr('width', x.bandwidth()).attr('y', y(d.rate_card)).attr('height', y(0) - y(d.rate_card)).style('fill', dash.colors[0]);
-    g.append('rect').attr('x', x(d.month)).attr('width', x.bandwidth()).attr('y', y(d.total)).attr('height', y(d.rate_card) - y(d.total)).style('fill', dash.colors[1] || dash.colors[0]);
+    anim(g.append('rect').attr('x', x(d.month)).attr('width', x.bandwidth()).style('fill', dash.colors[0]), A, {y: y(0), height: 0}, {y: y(d.rate_card), height: y(0) - y(d.rate_card)}, i);
+    anim(g.append('rect').attr('x', x(d.month)).attr('width', x.bandwidth()).style('fill', dash.colors[1] || dash.colors[0]), A, {y: y(0), height: 0}, {y: y(d.total), height: y(d.rate_card) - y(d.total)}, i + 4);
     g.on('pointermove', ev => tip.show(ev, [MONTHS[d.month - 1], S.TOTAL + ' ' + ntd(d.total), S.RC + ' ' + ntd(d.rate_card), S.MK + ' ' + ntd(d.market)])).on('pointerleave', tip.hide);
   });
 });
@@ -121,11 +158,13 @@ dash.draw('brands', el => {
   const name = b => b === '其他' ? S.OTHER : b;
   const labW = measure(svg, rows.map(d => name(d.brand))) + 10, valW = measure(svg, rows.map(d => short(d.value))) + 8;
   const x = d3.scaleLinear([0, d3.max(rows, d => d.value)], [0, Math.max(30, w - labW - valW)]);
+  const A = fresh(el);
   rows.forEach((d, i) => {
     const y = i * (bh + gap);
     svg.append('text').attr('class', 'lbl').attr('x', labW - 8).attr('y', y + 13).attr('text-anchor', 'end').text(name(d.brand));
-    svg.append('rect').attr('x', labW).attr('y', y).attr('height', bh).attr('rx', 3).attr('width', Math.max(2, x(d.value))).style('fill', dash.colors[0])
-      .on('pointermove', ev => tip.show(ev, [name(d.brand), ntd(d.value), d.n + ' ' + S.PIECES])).on('pointerleave', tip.hide);
+    anim(svg.append('rect').attr('x', labW).attr('y', y).attr('height', bh).attr('rx', 3).style('fill', dash.colors[0])
+      .on('pointermove', ev => tip.show(ev, [name(d.brand), ntd(d.value), d.n + ' ' + S.PIECES])).on('pointerleave', tip.hide),
+      A, {width: 2}, {width: Math.max(2, x(d.value))}, i);
     svg.append('text').attr('class', 'val').attr('x', labW + x(d.value) + 6).attr('y', y + 13).text(short(d.value));
   });
 });
@@ -199,19 +238,26 @@ dash.draw('roles', el => {
   const sc = window.DV_SC || 'value';
   const val = d => sc === 'floor' ? d.floor : sc === 'upper' ? d.upper : d.value;
   const max = d3.max(r.data, val);
+  const A = fresh(el), prev = window.DV_ROLE_PREV || {};
+  window.DV_ROLE_PREV = {};
   r.data.forEach((d, i) => {
     const t = ROLE[d.role] || [d.role, '', ''];
     const card = document.createElement('div'); card.className = 'dv-card dv-role'; card.id = 'role-' + d.role;
     const k = document.createElement('p'); k.className = 'dv-role-n'; k.textContent = String(i + 1).padStart(2, '0');
     const h = document.createElement('h3'); h.textContent = t[0];
     const sub = document.createElement('p'); sub.className = 'dv-k-note'; sub.textContent = t[1];
-    const v = document.createElement('p'); v.className = 'dv-k-val'; v.textContent = short(val(d));
+    const v = document.createElement('p'); v.className = 'dv-k-val';
+    v.dataset.source = 'byrole'; v.dataset.field = sc; v.dataset.where = 'role=' + d.role;
+    const pv = prev[d.role] || {v: val(d), w: val(d) / max * 100};
+    tween(v, val(d), short, A ? 0 : pv.v);
+    window.DV_ROLE_PREV[d.role] = {v: val(d), w: Math.max(2, val(d) / max * 100)};
     const meta = document.createElement('p'); meta.className = 'dv-k-note';
-    const n = document.createElement('span'); n.textContent = d.n;
-    const sh = document.createElement('span'); sh.textContent = d.share + '%';
+    const n = document.createElement('span'); n.textContent = d.n; n.dataset.source = 'byrole'; n.dataset.field = 'n'; n.dataset.where = 'role=' + d.role;
+    const sh = document.createElement('span'); sh.textContent = d.share + '%'; sh.dataset.source = 'byrole'; sh.dataset.field = 'share'; sh.dataset.where = 'role=' + d.role;
     meta.append(n, ' ' + S.PIECES + (ZH ? '・佔總價值 ' : ' · '), sh, ZH ? '' : ' of total value');
     const bar = document.createElement('div'); bar.className = 'dv-role-bar';
-    const fill = document.createElement('div'); fill.style.width = Math.max(2, val(d) / max * 100) + '%'; bar.appendChild(fill);
+    const fill = document.createElement('div'); bar.appendChild(fill);
+    widthFrom(fill, A ? 0 : pv.w, Math.max(2, val(d) / max * 100));
     const top = document.createElement('p'); top.className = 'dv-role-top';
     const tl = document.createElement('b'); tl.textContent = ZH ? '代表作：' : 'Key projects: ';
     top.append(tl, d.top);
@@ -248,6 +294,7 @@ const SC = ZH ? {
 };
 window.DV_SC = window.DV_SC || 'value';
 document.querySelectorAll('.dv-sc').forEach(b => b.addEventListener('click', () => {
+  if (window.DV_SC === b.dataset.sc) return;
   window.DV_SC = b.dataset.sc;
   document.querySelectorAll('.dv-sc').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
   dash.draw('scen'); dash.draw('roles');
@@ -258,24 +305,35 @@ dash.draw('scen', el => {
   const sc = window.DV_SC || 'value';
   const row = r.data.find(d => d.scenario === sc); if (!row) { el.textContent = '—'; return; }
   const mk = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+  const mark = (e, f, where) => { e.dataset.source = 'scenarios'; e.dataset.field = f; e.dataset.where = 'scenario=' + where; return e; };
+  const A = fresh(el), P = window.DV_SCEN_PREV;
   const top = mk('div', 'dv-scen-top');
   const lab = mk('p', 'dv-k-label', SC[sc][0]);
-  const big = mk('p', 'dv-scen-big', short(row.total));
+  const big = mark(mk('p', 'dv-scen-big'), 'total', sc);
+  tween(big, row.total, short, A ? 0 : (P ? P.total : row.total));
+  const bx1 = mark(mk('b'), 'x_prod', sc), bx2 = mark(mk('b'), 'x_retainer', sc);
+  tween(bx1, row.x_prod, x => d3.format('.1f')(x), A ? 0 : (P ? P.x_prod : row.x_prod));
+  tween(bx2, row.x_retainer, x => d3.format('.2f')(x), A ? 0 : (P ? P.x_retainer : row.x_retainer));
   const xs = mk('p', 'dv-scen-x');
-  xs.append(SC.x1, mk('b', '', d3.format('.1f')(row.x_prod)), SC.x2, mk('b', '', d3.format('.2f')(row.x_retainer)), SC.x3);
+  xs.append(SC.x1, bx1, SC.x2, bx2, SC.x3);
+  window.DV_SCEN_PREV = row;
+  if (!A && P && P.scenario !== sc) { top.classList.add('dv-swap'); }
   const desc = mk('p', 'dv-k-note', SC[sc][1]);
   top.append(lab, big, xs, desc);
   const bars = mk('div', 'dv-sbars');
   const items = [
-    {k: SC.agency_prod, v: row.agency_prod, cls: 'ag'},
-    {k: SC.agency_total, v: row.agency_total, cls: 'ag'},
-    ...r.data.map(d => ({k: SC[d.scenario][0], v: d.total, cls: d.scenario === sc ? 'sel' : 'oth'}))
+    {k: SC.agency_prod, v: row.agency_prod, cls: 'ag', f: 'agency_prod', w: sc},
+    {k: SC.agency_total, v: row.agency_total, cls: 'ag', f: 'agency_total', w: sc},
+    ...r.data.map(d => ({k: SC[d.scenario][0], v: d.total, cls: d.scenario === sc ? 'sel' : 'oth', f: 'total', w: d.scenario}))
   ];
   const max = d3.max(items, d => d.v);
-  items.forEach(d => {
+  items.forEach((d, i) => {
     const rw = mk('div', 'dv-sbar ' + d.cls);
-    const t = mk('div', 'dv-sbar-t'); const f = mk('div', 'dv-sbar-f'); f.style.width = Math.max(1, d.v / max * 100) + '%'; t.appendChild(f);
-    rw.append(mk('span', 'dv-sbar-k', d.k), t, mk('span', 'dv-sbar-v', short(d.v)));
+    const t = mk('div', 'dv-sbar-t'); const f = mk('div', 'dv-sbar-f'); t.appendChild(f);
+    if (A) f.style.transitionDelay = (i * 70) + 'ms';
+    const pct = Math.max(1, d.v / max * 100);
+    widthFrom(f, A ? 0 : pct, pct);
+    rw.append(mk('span', 'dv-sbar-k', d.k), t, mark(mk('span', 'dv-sbar-v', short(d.v)), d.f, d.w));
     bars.appendChild(rw);
   });
   el.append(top, bars);
